@@ -1,7 +1,10 @@
-version: "3.9"
-
 # personaflow — full platform stack
-# docker-compose up → everything running in <2 minutes
+# Ports remapped to avoid conflicts with platform-* containers already running:
+#   9101 = ranking-service  (was 8001, conflicts with platform-mcp-server)
+#   9102 = feature-service  (was 8002, free — kept as internal ref)
+#   9103 = uplift-service   (was 8003, free)
+#   9100 = api-gateway      (was 8000, conflicts with platform-backend)
+#   Redis uses internal service (platform-redis is on 6379 host-side)
 
 services:
   # ── Infrastructure ──────────────────────────────────────────────────────────
@@ -15,11 +18,11 @@ services:
     image: confluentinc/cp-kafka:7.6.0
     depends_on: [zookeeper]
     ports:
-      - "9092:9092"
+      - "9093:9092"   # 9092 may be taken; expose on 9093 host-side
     environment:
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:9093
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
@@ -27,69 +30,71 @@ services:
       test: ["CMD", "kafka-topics", "--bootstrap-server", "localhost:9092", "--list"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 10
 
   redis:
     image: redis:7.2-alpine
-    ports:
-      - "6379:6379"
+    # No host port binding — accessed only by containers on this network
     command: redis-server --maxmemory 512mb --maxmemory-policy allkeys-lru
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
+      timeout: 3s
+      retries: 5
 
   # ── Platform Services ────────────────────────────────────────────────────────
 
+  ranking-service:
+    build:
+      context: ../services/ranking-service
+    ports:
+      - "9101:8001"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  uplift-service:
+    build:
+      context: ../services/uplift-service
+    ports:
+      - "9103:8003"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   feature-service:
     build:
-      context: ../..
-      dockerfile: services/feature-service/Dockerfile
+      context: ../services/feature-service
     ports:
-      - "8002:8002"
+      - "9102:8002"
     depends_on:
       redis:
-        condition: service_healthy
-      kafka:
         condition: service_healthy
     environment:
       REDIS_HOST: redis
       KAFKA_SERVERS: kafka:9092
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8002/health"]
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/health')"]
       interval: 10s
-
-  ranking-service:
-    build:
-      context: ../..
-      dockerfile: services/ranking-service/Dockerfile
-    ports:
-      - "8001:8001"
-    environment:
-      MODEL_PATH: /app/artifacts
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
-      interval: 10s
-
-  uplift-service:
-    build:
-      context: ../..
-      dockerfile: services/uplift-service/Dockerfile
-    ports:
-      - "8003:8003"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8003/health"]
-      interval: 10s
+      timeout: 5s
+      retries: 5
 
   api-gateway:
     build:
-      context: ../..
-      dockerfile: services/api-gateway/Dockerfile
+      context: ../services/api-gateway
     ports:
-      - "8000:8000"
+      - "9100:8000"
     depends_on:
-      - feature-service
-      - ranking-service
-      - uplift-service
+      feature-service:
+        condition: service_healthy
+      ranking-service:
+        condition: service_healthy
+      uplift-service:
+        condition: service_healthy
     environment:
       RANKING_SERVICE_URL: http://ranking-service:8001
       FEATURE_SERVICE_URL: http://feature-service:8002
@@ -105,9 +110,3 @@ services:
     environment:
       KAFKA_CLUSTERS_0_NAME: personaflow
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
-
-  redis-insight:
-    image: redislabs/redisinsight:latest
-    ports:
-      - "5540:5540"
-    depends_on: [redis]
