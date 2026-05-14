@@ -1,7 +1,5 @@
 # personaflow
 
-[![CI](https://github.com/jutamagno/personaflow/actions/workflows/ci.yml/badge.svg)](https://github.com/jutamagno/personaflow/actions/workflows/ci.yml)
-
 Production-grade personalization platform for multilingual e-commerce.
 
 **Built to solve a real problem:** Global platforms entering emerging markets (Brazil, Mexico, Argentina) have recommendation and ad systems trained on English-language data. They perform poorly on new-market users because user intent in Portuguese isn't just "English translated" — it's structurally different.
